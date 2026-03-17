@@ -25,9 +25,12 @@
 /* These lengths can be adjusted, if necessary: */
 bootloader_usable_dram_end = 0x4085c5a0;
 bootloader_stack_overhead = 0x2000; /* For safety margin between bootloader data section and startup stacks */
-bootloader_dram_seg_len = 0x5000;
-bootloader_iram_loader_seg_len = 0x7000;
-bootloader_iram_seg_len = 0x2A00;
+/* 0x1C000 = 112 KB total DRAM (32 KB base + 80 KB PQC stack) for liboqs/TLSF BSS and .tbss */
+bootloader_dram_seg_len = 0x1C000;
+/* 64 KB for loader (incl. liboqs/esp-liboqs in IRAM) */
+bootloader_iram_loader_seg_len = 0x10000;
+/* 36 KB; total bootloader IRAM = 100 KB */
+bootloader_iram_seg_len = 0x9000;
 
 /* Start of the lower region is determined by region size and the end of the higher region */
 bootloader_dram_seg_end = bootloader_usable_dram_end - bootloader_stack_overhead;
@@ -48,7 +51,8 @@ MEMORY
  * 2. Update the value in this assert.
  * 3. Update SRAM_DRAM_END in components/esp_system/ld/esp32c5/memory.ld.in to the same value.
  */
-ASSERT(bootloader_iram_loader_seg_start == 0x4084e5a0, "bootloader_iram_loader_seg_start inconsistent with SRAM_DRAM_END");
+/* With 112 KB DRAM, iram_seg starts at 0x408255a0; app SRAM must end there (see memory.ld.in) */
+ASSERT(bootloader_iram_seg_start == 0x408255a0, "bootloader_iram_seg_start inconsistent with SRAM_SEG_END in memory.ld.in");
 
 /* Default entry point: */
 ENTRY(call_start_cpu0);
@@ -99,7 +103,11 @@ SECTIONS
     *libesp_hw_support.a:rtc_clk.*(.literal .text .literal.* .text.*)
     *libesp_hw_support.a:rtc_time.*(.literal .text .literal.* .text.*)
     *libesp_hw_support.a:regi2c_ctrl.*(.literal .text .literal.* .text.*)
+    *libesp_hw_support.a:pmu_param.*(.literal .text .literal.* .text.*)
     *libefuse.a:*.*(.literal .text .literal.* .text.*)
+    /* liboqs + esp-liboqs in IRAM (no stack change; code only) */
+    *libesp_liboqs.a:*.*(.literal .text .literal.* .text.*)
+    *liboqs.a:*.*(.literal .text .literal.* .text.*)
     *libriscv.a:rv_utils.*(.literal .text .literal.* .text.*)
     *(.fini.literal)
     *(.fini)
@@ -137,6 +145,17 @@ SECTIONS
     *(COMMON)
     . = ALIGN (8);
     _bss_end = ABSOLUTE(.);
+  } > dram_seg
+
+  /* Thread-local storage (picolibc .tbss/.tdata); place explicitly to avoid orphan section errors */
+  .tdata : ALIGN(4)
+  {
+    *(.tdata .tdata.*)
+  } > dram_seg
+
+  .tbss (NOLOAD) : ALIGN(4)
+  {
+    *(.tbss .tbss.*)
   } > dram_seg
 
   .dram0.bootdesc : ALIGN(0x10)
@@ -204,6 +223,14 @@ SECTIONS
     _lit4_end = ABSOLUTE(.);
     . = ALIGN(4);
     _dram_end = ABSOLUTE(.);
+  } > dram_seg
+
+  /* 80 KB stack for PQC verification (use via run_with_pqc_stack). Stack grows down; _pqc_stack_end = top. */
+  .dram0.pqc_stack (NOLOAD) : ALIGN(16)
+  {
+    _pqc_stack_start = ABSOLUTE(.);
+    . += 0x14000;   /* 80 KB */
+    _pqc_stack_end = ABSOLUTE(.);
   } > dram_seg
 
   .iram.text :
